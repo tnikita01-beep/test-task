@@ -44,7 +44,7 @@ class OrderCreator
                 ]);
             }
 
-            ProcessOrderJob::dispatch($order->id);
+            ProcessOrderJob::dispatch($order->id)->afterCommit();
 
             return $order->load('items.product');
         });
