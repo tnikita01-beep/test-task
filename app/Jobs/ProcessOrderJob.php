@@ -18,9 +18,6 @@ class ProcessOrderJob implements ShouldQueue
 
     public int $tries = 3;
 
-    public bool $afterCommit = true;
-
-    /** @var list<int> */
     public array $backoff = [5, 30, 60];
 
     public function __construct(
@@ -33,7 +30,6 @@ class ProcessOrderJob implements ShouldQueue
         try {
             $orderProcessor->process($this->orderId);
         } catch (OrderAlreadyProcessedException) {
-            // Idempotent: job already applied, nothing to do.
         }
     }
 

@@ -10,27 +10,18 @@ use Illuminate\Support\Facades\DB;
 
 class StockReservationService
 {
-    /**
-     * Reserves stock for all order items atomically.
-     *
-     * Uses row-level locks (SELECT FOR UPDATE) and conditional UPDATE
-     * to prevent overselling under concurrent access.
-     *
-     * @return string Total order amount
-     */
     public function reserveForOrder(Order $order): string
     {
         $total = '0.00';
 
         foreach ($order->items as $item) {
-            /** @var Product $product */
             $product = Product::query()
                 ->whereKey($item->product_id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
             if ($product->stock_quantity < $item->quantity) {
-                throw new InsufficientStockException(
+                throw InsufficientStockException::forProduct(
                     $product->name,
                     $item->quantity,
                     $product->stock_quantity,
@@ -48,7 +39,7 @@ class StockReservationService
             if ($affected === 0) {
                 $product->refresh();
 
-                throw new InsufficientStockException(
+                throw InsufficientStockException::forProduct(
                     $product->name,
                     $item->quantity,
                     $product->stock_quantity,

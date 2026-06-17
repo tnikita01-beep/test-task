@@ -1,4 +1,4 @@
-FROM php:8.3-fpm-alpine
+FROM php:8.4-fpm-alpine
 
 RUN apk add --no-cache \
     bash \
@@ -8,7 +8,7 @@ RUN apk add --no-cache \
     libpq-dev \
     linux-headers \
     $PHPIZE_DEPS \
-    && docker-php-ext-install pdo pdo_pgsql pcntl \
+    && docker-php-ext-install pdo pdo_pgsql pcntl bcmath \
     && pecl install redis \
     && docker-php-ext-enable redis \
     && apk del $PHPIZE_DEPS linux-headers
@@ -18,7 +18,8 @@ COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 WORKDIR /var/www/html
 
 COPY docker/php/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh \
+    && chmod +x /usr/local/bin/entrypoint.sh
 
 COPY . .
 

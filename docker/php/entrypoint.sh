@@ -33,7 +33,9 @@ try {
     sleep 2
 done
 
-php artisan migrate --force
-php artisan db:seed --force
+if [ "$1" = "php-fpm" ]; then
+    php artisan migrate --force
+    php artisan db:seed --force
+fi
 
 exec "$@"

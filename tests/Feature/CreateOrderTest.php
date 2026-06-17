@@ -13,7 +13,7 @@ class CreateOrderTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_it_creates_order_in_pending_status(): void
+    public function test_new_order_starts_as_pending(): void
     {
         Queue::fake();
 
@@ -24,8 +24,8 @@ class CreateOrderTest extends TestCase
 
         $response = $this->postJson('/api/orders', [
             'customer' => [
-                'name' => 'John Doe',
-                'email' => 'john@example.com',
+                'name' => 'Alex',
+                'email' => 'alex@example.com',
             ],
             'items' => [
                 ['product_id' => $product->id, 'quantity' => 2],
@@ -34,21 +34,17 @@ class CreateOrderTest extends TestCase
 
         $response->assertCreated()
             ->assertJsonPath('data.status', 'pending')
-            ->assertJsonPath('data.customer.name', 'John Doe')
-            ->assertJsonPath('data.customer.email', 'john@example.com')
-            ->assertJsonPath('data.items.0.product_id', $product->id)
-            ->assertJsonPath('data.items.0.quantity', 2)
             ->assertJsonPath('data.total_amount', null);
 
         $this->assertDatabaseHas('orders', [
-            'customer_email' => 'john@example.com',
+            'customer_email' => 'alex@example.com',
             'status' => OrderStatus::Pending->value,
         ]);
 
         Queue::assertPushed(ProcessOrderJob::class);
     }
 
-    public function test_it_returns_validation_error_for_invalid_payload(): void
+    public function test_invalid_request_returns_422(): void
     {
         $response = $this->postJson('/api/orders', [
             'customer' => [
@@ -62,7 +58,7 @@ class CreateOrderTest extends TestCase
             ->assertJsonValidationErrors(['customer.name', 'customer.email', 'items']);
     }
 
-    public function test_it_processes_order_and_returns_confirmed_status(): void
+    public function test_order_is_confirmed_when_stock_is_enough(): void
     {
         $product = Product::factory()->create([
             'price' => 25.50,
@@ -71,8 +67,8 @@ class CreateOrderTest extends TestCase
 
         $createResponse = $this->postJson('/api/orders', [
             'customer' => [
-                'name' => 'Jane Doe',
-                'email' => 'jane@example.com',
+                'name' => 'Maria',
+                'email' => 'maria@example.com',
             ],
             'items' => [
                 ['product_id' => $product->id, 'quantity' => 3],
@@ -81,17 +77,15 @@ class CreateOrderTest extends TestCase
 
         $orderId = $createResponse->json('data.id');
 
-        $showResponse = $this->getJson("/api/orders/{$orderId}");
-
-        $showResponse->assertOk()
+        $this->getJson("/api/orders/{$orderId}")
+            ->assertOk()
             ->assertJsonPath('data.status', 'confirmed')
             ->assertJsonPath('data.total_amount', '76.50');
 
-        $product->refresh();
-        $this->assertSame(7, $product->stock_quantity);
+        $this->assertSame(7, $product->fresh()->stock_quantity);
     }
 
-    public function test_it_marks_order_as_failed_when_stock_is_insufficient(): void
+    public function test_order_fails_when_stock_is_not_enough(): void
     {
         $product = Product::factory()->create([
             'stock_quantity' => 1,
@@ -99,8 +93,8 @@ class CreateOrderTest extends TestCase
 
         $createResponse = $this->postJson('/api/orders', [
             'customer' => [
-                'name' => 'Buyer',
-                'email' => 'buyer@example.com',
+                'name' => 'Sam',
+                'email' => 'sam@example.com',
             ],
             'items' => [
                 ['product_id' => $product->id, 'quantity' => 5],

@@ -14,11 +14,11 @@ use App\Models\StockReservation;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
-class StockReservationServiceTest extends TestCase
+class ProcessOrderTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_it_reserves_stock_and_calculates_total(): void
+    public function test_reserves_stock_and_sets_line_totals(): void
     {
         $product = Product::factory()->create([
             'price' => 15.00,
@@ -43,17 +43,12 @@ class StockReservationServiceTest extends TestCase
             'product_id' => $product->id,
             'quantity' => 4,
         ]);
-
-        $product->refresh();
-        $this->assertSame(6, $product->stock_quantity);
+        $this->assertSame(6, $product->fresh()->stock_quantity);
     }
 
-    public function test_it_throws_when_stock_is_insufficient(): void
+    public function test_rejects_oversell(): void
     {
-        $product = Product::factory()->create([
-            'name' => 'Limited Item',
-            'stock_quantity' => 2,
-        ]);
+        $product = Product::factory()->create(['stock_quantity' => 2]);
 
         $order = Order::factory()->create(['status' => OrderStatus::Pending]);
         OrderItem::factory()->create([
@@ -70,7 +65,7 @@ class StockReservationServiceTest extends TestCase
         app(StockReservationService::class)->reserveForOrder($order);
     }
 
-    public function test_order_processor_is_idempotent_when_reservations_exist(): void
+    public function test_finishes_order_if_reservations_already_exist(): void
     {
         $product = Product::factory()->create([
             'price' => 20.00,
@@ -99,7 +94,7 @@ class StockReservationServiceTest extends TestCase
         $this->assertSame(1, StockReservation::query()->where('order_id', $order->id)->count());
     }
 
-    public function test_order_processor_skips_already_processed_orders(): void
+    public function test_does_not_reprocess_finished_order(): void
     {
         $order = Order::factory()->create([
             'status' => OrderStatus::Confirmed,

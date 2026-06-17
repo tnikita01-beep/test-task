@@ -6,7 +6,6 @@ use App\Domain\Order\Enums\OrderStatus;
 use App\Models\Order;
 use Illuminate\Database\Eloquent\Factories\Factory;
 
-/** @extends Factory<Order> */
 class OrderFactory extends Factory
 {
     protected $model = Order::class;

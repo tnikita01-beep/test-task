@@ -1,42 +1,29 @@
 # Order Service
 
-Сервис асинхронной обработки заказов на **PHP 8.3**, **Laravel 11**, **PostgreSQL** и **Redis** (брокер очередей).
+Асинхронная обработка заказов: PHP 8.4, Laravel 12, PostgreSQL, Redis.
 
-## Быстрый старт (с нуля)
+Клиент создаёт заказ через API (`pending`), worker забирает job из очереди, резервирует остатки и переводит заказ в `confirmed` или `failed`.
 
-Требования: Docker и Docker Compose.
+## Запуск
 
-```bash
+Нужны Docker и Docker Compose. В репозитории должен лежать `composer.lock`.
+
+```powershell
 git clone <repository-url> order-service
 cd order-service
-cp .env.example .env
+Copy-Item .env.example .env
 docker compose up --build -d
 ```
 
 После старта:
-- API: http://localhost:8080
-- Health check: http://localhost:8080/up
 
-Миграции и сиды выполняются автоматически при запуске контейнеров `app` и `worker`.
+- API: http://127.0.0.1:8080
+- health: http://127.0.0.1:8080/up
 
-### Проверка работы
+Миграции и сиды выполняет контейнер `app`. Очередь обрабатывает `worker`.
 
-```bash
-# Создать заказ
-curl -X POST http://localhost:8080/api/orders \
-  -H "Content-Type: application/json" \
-  -d '{
-    "customer": {"name": "John Doe", "email": "john@example.com"},
-    "items": [{"product_id": 1, "quantity": 2}]
-  }'
-
-# Получить статус (подставьте id из ответа)
-curl http://localhost:8080/api/orders/1
-```
-
-### Тесты
-
-```bash
+```powershell
+docker compose ps
 docker compose exec app php artisan test
 ```
 
@@ -44,132 +31,101 @@ docker compose exec app php artisan test
 
 ### POST /api/orders
 
-Создаёт заказ в статусе `pending` и ставит задачу в очередь.
-
-**Тело запроса:**
-
 ```json
 {
-  "customer": {
-    "name": "John Doe",
-    "email": "john@example.com"
-  },
-  "items": [
-    {"product_id": 1, "quantity": 2}
-  ]
+  "customer": {"name": "Alex", "email": "alex@example.com"},
+  "items": [{"product_id": 1, "quantity": 2}]
 }
 ```
 
-**Ответ:** `201 Created` с данными заказа.
-
-**Ошибки валидации:** `422 Unprocessable Entity`.
+Ответ `201`, заказ в статусе `pending`. Через секунду worker переведёт его в `confirmed` или `failed`.
 
 ### GET /api/orders/{id}
 
-Возвращает заказ: статус, позиции, итоговую сумму (после обработки), причину ошибки (для `failed`).
+Текущий статус заказа, позиции, `total_amount` (после подтверждения), `failure_reason` (если failed).
 
-## Архитектура
+## Проверка руками
+
+После `db:seed` в каталоге 5 товаров. У `Logitech C920` (id=5) остаток 1 — удобно для проверки нехватки и гонок.
+
+```powershell
+# создать заказ
+$body = @{
+    customer = @{ name = "Alex"; email = "alex@example.com" }
+    items    = @(@{ product_id = 1; quantity = 2 })
+} | ConvertTo-Json -Depth 3
+
+$r = Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8080/api/orders `
+    -ContentType "application/json" -Body $body
+
+Start-Sleep -Seconds 2
+Invoke-RestMethod "http://127.0.0.1:8080/api/orders/$($r.data.id)"
+```
+
+```bash
+curl -X POST http://127.0.0.1:8080/api/orders \
+  -H "Content-Type: application/json" \
+  -d '{"customer":{"name":"Alex","email":"alex@example.com"},"items":[{"product_id":1,"quantity":2}]}'
+
+curl http://127.0.0.1:8080/api/orders/1
+```
+
+## Как устроено
 
 ```
-HTTP (Controller) → Domain Services → Models / DB
-                         ↓
-                   ProcessOrderJob (Queue)
+OrderController -> OrderCreator -> ProcessOrderJob (Redis)
+                                        |
+                                   OrderProcessor
+                                        |
+                              StockReservationService
 ```
 
-### Доменный слой (`app/Domain/Order/`)
+- `OrderCreator` — пишет заказ в БД, ставит job после commit
+- `OrderProcessor` — основная логика обработки, повторный запуск безопасен
+- `StockReservationService` — списание остатков под `FOR UPDATE`, запись в `stock_reservations`
 
-| Класс | Ответственность |
-|-------|-----------------|
-| `OrderCreator` | Создание заказа и позиций, dispatch job |
-| `OrderProcessor` | Оркестрация обработки, идемпотентность |
-| `StockReservationService` | Резервирование остатков и расчёт суммы |
-
-Контроллеры тонкие: валидация → DTO → сервис → Resource.
-
-### Очереди
-
-- Брокер: **Redis**
-- Job: `ProcessOrderJob` — 3 попытки, backoff `5s → 30s → 60s`
-- Упавшие job сохраняются в таблицу `failed_jobs` (`php artisan queue:failed`)
-
-### Идемпотентность
-
-1. Заказ в финальном статусе (`confirmed` / `failed`) — повторная обработка пропускается.
-2. Таблица `stock_reservations` с уникальным ключом `(order_id, product_id)` — повторное резервирование не дублируется.
-3. Если резервы уже созданы, но заказ ещё `pending` (сбой между шагами), процессор завершает заказ без повторного списания.
-
-### Конкурентность (race condition)
-
-Резервирование выполняется в транзакции:
-
-1. `SELECT ... FOR UPDATE` на строку товара — сериализация параллельных заказов.
-2. Условный `UPDATE products SET stock_quantity = stock_quantity - N WHERE stock_quantity >= N` — атомарная проверка и списание.
-
-Два заказа на последнюю единицу: один получит `confirmed`, второй — `failed` с понятной причиной.
-
-## Схема данных
-
-- `products` — каталог и остатки
-- `orders` — заказы (`pending` → `confirmed` | `failed`)
-- `order_items` — позиции с зафиксированной ценой на момент заказа
-- `stock_reservations` — факт резервирования (идемпотентность)
-- `failed_jobs` — упавшие задачи очереди
-
-Сиды создают 5 товаров, включая `Webcam HD` с остатком **1** — для проверки конкурентности.
+Повторная обработка: если заказ уже `confirmed`/`failed` — пропуск; если резервы уже есть, но статус ещё `pending` — досчитываем сумму без повторного списания.
 
 ## Docker Compose
 
-| Сервис | Назначение |
-|--------|------------|
-| `app` | PHP-FPM 8.3 |
-| `nginx` | Веб-сервер, порт 8080 |
-| `worker` | `php artisan queue:work` |
-| `postgres` | PostgreSQL 16 |
-| `redis` | Брокер очередей |
+| Сервис | Роль |
+|--------|------|
+| nginx | HTTP, порт 8080 |
+| app | PHP-FPM, миграции при старте |
+| worker | `queue:work redis` |
+| postgres | БД |
+| redis | очередь |
 
-## Решения и компромиссы
-
-**Что сделано:**
-- Доменная логика вынесена из контроллеров и jobs
-- Пессимистичные блокировки + условный UPDATE для склада
-- Явная таблица резервов для идемпотентности
-- Feature-тест создания заказа + unit-тесты резервирования
-
-**Что бы доработал при большем времени:**
-- Интеграционный тест конкурентных заказов (параллельные HTTP-запросы / несколько workers)
-- Outbox pattern для гарантированной доставки job после commit
-- События домена (`OrderConfirmed`, `OrderFailed`) и подписчики
-- API pagination, фильтрация заказов
-- Observability: structured logging, метрики очереди
-- Отмена резерва при отмене заказа (compensating transaction)
-- CI pipeline (GitHub Actions) с прогоном тестов
-
-## Структура проекта
-
-```
-app/
-  Domain/Order/     # бизнес-логика
-  Http/             # контроллеры, requests, resources
-  Jobs/             # ProcessOrderJob
-  Models/
-database/
-  migrations/
-  seeders/
-docker/
-  nginx/
-  php/
-tests/
-  Feature/
-  Unit/
+```powershell
+docker compose logs -f worker
+docker compose exec app php artisan queue:failed
+docker compose down          # остановить
+docker compose down -v       # сбросить БД
 ```
 
-## Локальная разработка без Docker
+## Windows
 
-```bash
+Если сборка падает из‑за кириллицы в пути (`C:\Users\лsus\...`), перенесите проект:
+
+```powershell
+Copy-Item -Path "C:\Users\лsus\Desktop\test\*" -Destination C:\Projects\order-service -Recurse -Force
+cd C:\Projects\order-service
+docker compose up --build -d
+```
+
+Типичные проблемы:
+
+- `composer install` exit 2 — нет `composer.lock` или старый Laravel 11 в зависимостях
+- `entrypoint.sh: no such file or directory` — CRLF; пересоберите: `docker compose build --no-cache app`
+- connection refused — Docker не запущен или контейнеры упали (`docker compose ps`, `docker compose logs app`)
+
+## Без Docker
+
+```powershell
 composer install
-cp .env.example .env
+Copy-Item .env.example .env
 php artisan key:generate
-# Настроить PostgreSQL и Redis в .env
+# DB_HOST=127.0.0.1, REDIS_HOST=127.0.0.1
 php artisan migrate --seed
 php artisan serve
 php artisan queue:work redis

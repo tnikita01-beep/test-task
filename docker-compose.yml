@@ -1,8 +1,11 @@
+﻿name: order-service
+
 services:
   app:
     build:
       context: .
       dockerfile: docker/php/Dockerfile
+    image: order-service:latest
     container_name: order-service-app
     volumes:
       - .:/var/www/html
@@ -39,9 +42,7 @@ services:
       - app
 
   worker:
-    build:
-      context: .
-      dockerfile: docker/php/Dockerfile
+    image: order-service:latest
     container_name: order-service-worker
     volumes:
       - .:/var/www/html
